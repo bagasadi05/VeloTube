@@ -1,0 +1,6 @@
+{
+  "name": "VeloTube",
+  "description": "Pemutar YouTube multi-profil cepat bergaya Dark Cinema dengan SponsorBlock aktif real-time, mesin putar bebas iklan, dan ekstensi bawaan per profil.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

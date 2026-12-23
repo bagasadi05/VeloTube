@@ -1,0 +1,144 @@
+{
+  "entities": {
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Global workspace preferences for an authenticated VeloTube user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "activeProfileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "compactRail": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "activeProfileId", "compactRail", "updatedAt"]
+    },
+    "YouTubeProfile": {
+      "title": "YouTubeProfile",
+      "description": "An isolated YouTube profile with independent extension and ad-block settings.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "avatarKey": { "type": "string", "enum": ["personal", "work", "music", "gaming"] },
+        "shortcutIndex": { "type": "number" },
+        "homeTopic": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "adFreeStreamPreferred": { "type": "boolean" },
+        "sponsorBlockEnabled": { "type": "boolean" },
+        "sponsorCategories": { "type": "array", "description": "Bounded list (max 8) of enabled SponsorBlock categories." },
+        "hideShorts": { "type": "boolean" },
+        "hideComments": { "type": "boolean" },
+        "hideRelated": { "type": "boolean" },
+        "showDislikes": { "type": "boolean" },
+        "defaultSpeed": { "type": "number" },
+        "audioMode": { "type": "boolean" },
+        "ambilightEnabled": { "type": "boolean" },
+        "focusTimerMinutes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "avatarKey",
+        "shortcutIndex",
+        "homeTopic",
+        "adFreeStreamPreferred",
+        "sponsorBlockEnabled",
+        "sponsorCategories",
+        "hideShorts",
+        "hideComments",
+        "hideRelated",
+        "showDislikes",
+        "defaultSpeed",
+        "audioMode",
+        "ambilightEnabled",
+        "focusTimerMinutes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChannelSubscription": {
+      "title": "ChannelSubscription",
+      "description": "A subscribed YouTube channel belonging to a specific user profile.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "url": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "thumbnail": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "subscribedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "profileId", "channelId", "name", "url", "thumbnail", "subscribedAt"]
+    },
+    "ProfilePlaylist": {
+      "title": "ProfilePlaylist",
+      "description": "A playlist or Watch Later collection belonging to a specific user profile.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "isWatchLater": { "type": "boolean" },
+        "items": { "type": "array", "description": "Bounded list (max 100) of compact video objects." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "profileId", "name", "isWatchLater", "items", "createdAt", "updatedAt"]
+    },
+    "WatchHistoryEntry": {
+      "title": "WatchHistoryEntry",
+      "description": "A watched video record with resume timestamp and optional personal notes for a profile.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "videoId": { "type": "string", "minLength": 11, "maxLength": 11, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "channelName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "channelId": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "thumbnail": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "durationSec": { "type": "number" },
+        "lastPositionSec": { "type": "number" },
+        "notes": { "type": "array", "description": "Bounded list (max 20) of timestamped note entries." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "profileId",
+        "videoId",
+        "title",
+        "channelName",
+        "channelId",
+        "thumbnail",
+        "durationSec",
+        "lastPositionSec",
+        "notes",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Global preferences for an authenticated user."
+    },
+    "/users/{userId}/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/YouTubeProfile" },
+      "description": "Isolated YouTube profiles with per-profile extension settings."
+    },
+    "/users/{userId}/profiles/{profileId}/subscriptions/{channelId}": {
+      "schema": { "$ref": "#/entities/ChannelSubscription" },
+      "description": "Channels subscribed under a specific profile."
+    },
+    "/users/{userId}/profiles/{profileId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/ProfilePlaylist" },
+      "description": "Custom playlists and Watch Later under a specific profile."
+    },
+    "/users/{userId}/profiles/{profileId}/history/{videoId}": {
+      "schema": { "$ref": "#/entities/WatchHistoryEntry" },
+      "description": "Watch history, resume timestamps, and personal timestamp notes under a specific profile."
+    }
+  }
+}
