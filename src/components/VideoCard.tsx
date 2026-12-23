@@ -35,8 +35,8 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             onSelect(video);
           }
         }}
-        className={`group flex gap-2.5 p-1.5 rounded-xl cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E11D48] ${
-          active ? 'bg-[#18181C] ring-1 ring-[#E11D48]/50' : 'hover:bg-[#141418]'
+        className={`group flex gap-2.5 p-1.5 rounded-xl cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] ${
+          active ? 'bg-[#18181C] ring-1 ring-[var(--primary)]/60' : 'hover:bg-[#141418]'
         }`}
       >
         <div className="relative w-40 shrink-0 aspect-video rounded-lg overflow-hidden bg-[#18181C]">
@@ -62,7 +62,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           {typeof progressPercent === 'number' && progressPercent > 2 && (
             <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-white/20">
               <div
-                className="h-full bg-[#E11D48]"
+                className="h-full bg-[var(--primary)]"
                 style={{ width: `${Math.min(100, progressPercent)}%` }}
               />
             </div>
@@ -97,7 +97,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             onSelect(video);
           }
         }}
-        className="relative aspect-video w-full rounded-xl overflow-hidden bg-[#121215] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E11D48]"
+        className="relative aspect-video w-full rounded-xl overflow-hidden bg-[#121215] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
       >
         {!imgError && video.thumbnail ? (
           <img
@@ -133,7 +133,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             }}
             className={`absolute top-2 right-2 w-9 h-9 rounded-lg flex items-center justify-center transition-all duration-150 ${
               isSaved
-                ? 'bg-[#E11D48] text-white opacity-100'
+                ? 'bg-[var(--primary)] text-white opacity-100'
                 : 'bg-black/75 text-[#F4F4F5] opacity-0 group-hover:opacity-100 hover:bg-black'
             }`}
           >
@@ -144,7 +144,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         {typeof progressPercent === 'number' && progressPercent > 2 && (
           <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/20">
             <div
-              className="h-full bg-[#E11D48]"
+              className="h-full bg-[var(--primary)]"
               style={{ width: `${Math.min(100, progressPercent)}%` }}
             />
           </div>

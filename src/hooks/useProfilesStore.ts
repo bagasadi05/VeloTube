@@ -13,13 +13,16 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { ACCENT_THEMES } from '../lib/assets';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import type {
+  AccentKey,
   AvatarKey,
   ChannelSubscription,
   CompactPlaylistVideo,
   ProfileExtensions,
   ProfilePlaylist,
+  SponsorCategory,
   TimestampNote,
   VideoItem,
   WatchHistoryEntry,
@@ -41,13 +44,27 @@ interface PersistedLocalState {
   buckets: Record<string, ProfileDataBucket>;
 }
 
+const VALID_AVATARS = new Set<AvatarKey>(['personal', 'work', 'music', 'gaming']);
+const VALID_ACCENTS = new Set<AccentKey>(['crimson', 'amber', 'sky', 'emerald', 'violet']);
+const VALID_SB_CATS = new Set<SponsorCategory>([
+  'sponsor',
+  'selfpromo',
+  'interaction',
+  'intro',
+  'outro',
+  'preview',
+  'filler',
+  'music_offtopic',
+]);
+
 const DEFAULT_PROFILES: YouTubeProfile[] = [
   {
     id: 'prof-personal',
     name: 'Pribadi',
     avatarKey: 'personal',
+    accentColor: 'crimson',
     shortcutIndex: 1,
-    homeTopic: 'cinematography tech documentary 4k',
+    homeTopic: 'trending indonesia teknologi film dokumenter',
     adFreeStreamPreferred: true,
     sponsorBlockEnabled: true,
     sponsorCategories: ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro'],
@@ -59,13 +76,16 @@ const DEFAULT_PROFILES: YouTubeProfile[] = [
     audioMode: false,
     ambilightEnabled: true,
     focusTimerMinutes: 0,
+    sponsorSkippedSec: 0,
+    sponsorSkippedCount: 0,
   },
   {
     id: 'prof-work',
     name: 'Kerja',
     avatarKey: 'work',
+    accentColor: 'amber',
     shortcutIndex: 2,
-    homeTopic: 'software engineering system design deep work',
+    homeTopic: 'software engineering system design productivity',
     adFreeStreamPreferred: true,
     sponsorBlockEnabled: true,
     sponsorCategories: ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'filler'],
@@ -77,13 +97,16 @@ const DEFAULT_PROFILES: YouTubeProfile[] = [
     audioMode: false,
     ambilightEnabled: false,
     focusTimerMinutes: 30,
+    sponsorSkippedSec: 0,
+    sponsorSkippedCount: 0,
   },
   {
     id: 'prof-music',
     name: 'Musik',
     avatarKey: 'music',
+    accentColor: 'violet',
     shortcutIndex: 3,
-    homeTopic: 'lofi hip hop jazz vinyl live session',
+    homeTopic: 'musik indonesia terbaru lofi jazz live session',
     adFreeStreamPreferred: true,
     sponsorBlockEnabled: true,
     sponsorCategories: ['sponsor', 'intro', 'outro', 'music_offtopic'],
@@ -95,13 +118,16 @@ const DEFAULT_PROFILES: YouTubeProfile[] = [
     audioMode: true,
     ambilightEnabled: true,
     focusTimerMinutes: 0,
+    sponsorSkippedSec: 0,
+    sponsorSkippedCount: 0,
   },
   {
     id: 'prof-gaming',
     name: 'Gaming',
     avatarKey: 'gaming',
+    accentColor: 'emerald',
     shortcutIndex: 4,
-    homeTopic: 'gaming review 4k gameplay trailer',
+    homeTopic: 'gaming indonesia gameplay review 4k',
     adFreeStreamPreferred: true,
     sponsorBlockEnabled: true,
     sponsorCategories: ['sponsor', 'selfpromo', 'interaction'],
@@ -113,6 +139,8 @@ const DEFAULT_PROFILES: YouTubeProfile[] = [
     audioMode: false,
     ambilightEnabled: true,
     focusTimerMinutes: 0,
+    sponsorSkippedSec: 0,
+    sponsorSkippedCount: 0,
   },
 ];
 
@@ -131,13 +159,50 @@ function createDefaultBucket(): ProfileDataBucket {
   };
 }
 
+function hydrateProfile(raw: Partial<YouTubeProfile>, fallbackIdx: number): YouTubeProfile {
+  const defaultAccents: AccentKey[] = ['crimson', 'amber', 'violet', 'emerald', 'sky'];
+  const avatarKey = VALID_AVATARS.has(raw.avatarKey as AvatarKey)
+    ? (raw.avatarKey as AvatarKey)
+    : 'personal';
+  const accentColor = VALID_ACCENTS.has(raw.accentColor as AccentKey)
+    ? (raw.accentColor as AccentKey)
+    : defaultAccents[fallbackIdx % defaultAccents.length];
+
+  return {
+    id: sanitizeId(String(raw.id || `prof-${Date.now()}-${fallbackIdx}`)),
+    name: String(raw.name || 'Profil').slice(0, 40),
+    avatarKey,
+    accentColor,
+    shortcutIndex: Math.min(20, Math.max(1, Number(raw.shortcutIndex || fallbackIdx + 1))),
+    homeTopic: String(raw.homeTopic || 'trending indonesia').slice(0, 80),
+    adFreeStreamPreferred: Boolean(raw.adFreeStreamPreferred ?? true),
+    sponsorBlockEnabled: Boolean(raw.sponsorBlockEnabled ?? true),
+    sponsorCategories: Array.isArray(raw.sponsorCategories)
+      ? (raw.sponsorCategories.filter((c) => VALID_SB_CATS.has(c as SponsorCategory)) as SponsorCategory[]).slice(0, 8)
+      : ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro'],
+    hideShorts: Boolean(raw.hideShorts ?? true),
+    hideComments: Boolean(raw.hideComments ?? false),
+    hideRelated: Boolean(raw.hideRelated ?? false),
+    showDislikes: Boolean(raw.showDislikes ?? true),
+    defaultSpeed: Math.min(2, Math.max(0.25, Number(raw.defaultSpeed || 1))),
+    audioMode: Boolean(raw.audioMode ?? false),
+    ambilightEnabled: Boolean(raw.ambilightEnabled ?? true),
+    focusTimerMinutes: Math.min(240, Math.max(0, Number(raw.focusTimerMinutes || 0))),
+    sponsorSkippedSec: Math.max(0, Number(raw.sponsorSkippedSec || 0)),
+    sponsorSkippedCount: Math.max(0, Number(raw.sponsorSkippedCount || 0)),
+  };
+}
+
 function loadLocalState(): PersistedLocalState {
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as PersistedLocalState;
       if (Array.isArray(parsed.profiles) && parsed.profiles.length > 0) {
-        return parsed;
+        return {
+          ...parsed,
+          profiles: parsed.profiles.map((p, idx) => hydrateProfile(p, idx)),
+        };
       }
     }
   } catch {
@@ -183,6 +248,13 @@ export function useProfilesStore(onNotify?: (msg: string) => void) {
   const activeBucket = useMemo(() => {
     return state.buckets[activeProfile.id] || createDefaultBucket();
   }, [state.buckets, activeProfile.id]);
+
+  // Dynamically apply active profile's Dark Cinema accent color token globally
+  useEffect(() => {
+    const theme = ACCENT_THEMES[activeProfile.accentColor] || ACCENT_THEMES.crimson;
+    document.documentElement.style.setProperty('--primary', theme.hex);
+    document.documentElement.style.setProperty('--primary-hover', theme.hoverHex);
+  }, [activeProfile.accentColor]);
 
   // Load bucket subcollections for active profile from Firestore when signed in
   const loadCloudBucket = useCallback(async (uid: string, profileId: string) => {
@@ -269,7 +341,6 @@ export function useProfilesStore(onNotify?: (msg: string) => void) {
         ]);
 
         if (profilesSnap.empty) {
-          // Seed current local profiles to cloud once
           const seedProfiles = state.profiles.slice(0, 8);
           await Promise.all(
             seedProfiles.map((prof) =>
@@ -277,6 +348,7 @@ export function useProfilesStore(onNotify?: (msg: string) => void) {
                 ownerId: uid,
                 name: prof.name.slice(0, 40),
                 avatarKey: prof.avatarKey,
+                accentColor: prof.accentColor,
                 shortcutIndex: prof.shortcutIndex,
                 homeTopic: prof.homeTopic.slice(0, 80),
                 adFreeStreamPreferred: prof.adFreeStreamPreferred,
@@ -290,6 +362,8 @@ export function useProfilesStore(onNotify?: (msg: string) => void) {
                 audioMode: prof.audioMode,
                 ambilightEnabled: prof.ambilightEnabled,
                 focusTimerMinutes: prof.focusTimerMinutes,
+                sponsorSkippedSec: prof.sponsorSkippedSec,
+                sponsorSkippedCount: prof.sponsorSkippedCount,
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               })
@@ -304,29 +378,7 @@ export function useProfilesStore(onNotify?: (msg: string) => void) {
           onNotify?.('Profil tersinkron ke Cloud');
         } else {
           const cloudProfiles: YouTubeProfile[] = profilesSnap.docs
-            .map((d) => {
-              const data = d.data();
-              return {
-                id: d.id,
-                name: String(data.name || 'Profil'),
-                avatarKey: (['personal', 'work', 'music', 'gaming'].includes(data.avatarKey)
-                  ? data.avatarKey
-                  : 'personal') as AvatarKey,
-                shortcutIndex: Number(data.shortcutIndex || 1),
-                homeTopic: String(data.homeTopic || 'tech documentary'),
-                adFreeStreamPreferred: Boolean(data.adFreeStreamPreferred ?? true),
-                sponsorBlockEnabled: Boolean(data.sponsorBlockEnabled ?? true),
-                sponsorCategories: Array.isArray(data.sponsorCategories) ? data.sponsorCategories : ['sponsor'],
-                hideShorts: Boolean(data.hideShorts),
-                hideComments: Boolean(data.hideComments),
-                hideRelated: Boolean(data.hideRelated),
-                showDislikes: Boolean(data.showDislikes ?? true),
-                defaultSpeed: Number(data.defaultSpeed || 1),
-                audioMode: Boolean(data.audioMode),
-                ambilightEnabled: Boolean(data.ambilightEnabled ?? true),
-                focusTimerMinutes: Number(data.focusTimerMinutes || 0),
-              };
-            })
+            .map((d, idx) => hydrateProfile({ ...d.data(), id: d.id } as Partial<YouTubeProfile>, idx))
             .sort((a, b) => a.shortcutIndex - b.shortcutIndex);
 
           const userData = userDocSnap.exists() ? userDocSnap.data() : null;
@@ -435,7 +487,13 @@ export function useProfilesStore(onNotify?: (msg: string) => void) {
   }, [user]);
 
   const createProfile = useCallback(
-    async (input: { name: string; avatarKey: AvatarKey; homeTopic: string; preset?: 'focus' | 'music' | 'standard' }) => {
+    async (input: {
+      name: string;
+      avatarKey: AvatarKey;
+      accentColor?: AccentKey;
+      homeTopic: string;
+      preset?: 'focus' | 'music' | 'standard';
+    }) => {
       const cleanName = input.name.trim().slice(0, 40);
       if (!cleanName) return;
       const id = sanitizeId(`prof-${Date.now()}`);
@@ -447,8 +505,9 @@ export function useProfilesStore(onNotify?: (msg: string) => void) {
         id,
         name: cleanName,
         avatarKey: input.avatarKey,
+        accentColor: input.accentColor || (isFocus ? 'amber' : isMusic ? 'violet' : 'crimson'),
         shortcutIndex,
-        homeTopic: input.homeTopic.trim().slice(0, 80) || 'technology documentary',
+        homeTopic: input.homeTopic.trim().slice(0, 80) || 'trending indonesia',
         adFreeStreamPreferred: true,
         sponsorBlockEnabled: true,
         sponsorCategories: isMusic
@@ -462,6 +521,8 @@ export function useProfilesStore(onNotify?: (msg: string) => void) {
         audioMode: isMusic,
         ambilightEnabled: !isFocus,
         focusTimerMinutes: isFocus ? 30 : 0,
+        sponsorSkippedSec: 0,
+        sponsorSkippedCount: 0,
       };
 
       setState((prev) => ({
@@ -479,6 +540,7 @@ export function useProfilesStore(onNotify?: (msg: string) => void) {
             ownerId: user.uid,
             name: newProfile.name,
             avatarKey: newProfile.avatarKey,
+            accentColor: newProfile.accentColor,
             shortcutIndex: newProfile.shortcutIndex,
             homeTopic: newProfile.homeTopic,
             adFreeStreamPreferred: newProfile.adFreeStreamPreferred,
@@ -492,6 +554,8 @@ export function useProfilesStore(onNotify?: (msg: string) => void) {
             audioMode: newProfile.audioMode,
             ambilightEnabled: newProfile.ambilightEnabled,
             focusTimerMinutes: newProfile.focusTimerMinutes,
+            sponsorSkippedSec: 0,
+            sponsorSkippedCount: 0,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -505,6 +569,49 @@ export function useProfilesStore(onNotify?: (msg: string) => void) {
       }
     },
     [state.profiles.length, user, onNotify]
+  );
+
+  const updateProfileMeta = useCallback(
+    async (
+      profileId: string,
+      patch: { name: string; avatarKey: AvatarKey; accentColor: AccentKey; homeTopic: string }
+    ) => {
+      const cleanName = patch.name.trim().slice(0, 40);
+      const cleanTopic = patch.homeTopic.trim().slice(0, 80) || 'trending indonesia';
+      if (!cleanName) return;
+
+      setState((prev) => ({
+        ...prev,
+        profiles: prev.profiles.map((p) =>
+          p.id === profileId
+            ? {
+                ...p,
+                name: cleanName,
+                avatarKey: patch.avatarKey,
+                accentColor: patch.accentColor,
+                homeTopic: cleanTopic,
+              }
+            : p
+        ),
+      }));
+      onNotify?.(`Profil "${cleanName}" diperbarui`);
+
+      if (user) {
+        const path = `users/${user.uid}/profiles/${profileId}`;
+        try {
+          await updateDoc(doc(db, `users/${user.uid}/profiles`, profileId), {
+            name: cleanName,
+            avatarKey: patch.avatarKey,
+            accentColor: patch.accentColor,
+            homeTopic: cleanTopic,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, path);
+        }
+      }
+    },
+    [user, onNotify]
   );
 
   const deleteProfile = useCallback(
@@ -585,6 +692,132 @@ export function useProfilesStore(onNotify?: (msg: string) => void) {
       }
     },
     [activeProfile.id, user]
+  );
+
+  // Persist cumulative SponsorBlock time-saved telemetry per profile
+  const recordSponsorSaved = useCallback(
+    (savedSec: number) => {
+      if (savedSec <= 0) return;
+      const profileId = activeProfile.id;
+      let nextSec = activeProfile.sponsorSkippedSec + savedSec;
+      let nextCount = activeProfile.sponsorSkippedCount + 1;
+
+      setState((prev) => ({
+        ...prev,
+        profiles: prev.profiles.map((p) => {
+          if (p.id !== profileId) return p;
+          nextSec = Math.min(10_000_000, p.sponsorSkippedSec + savedSec);
+          nextCount = Math.min(1_000_000, p.sponsorSkippedCount + 1);
+          return { ...p, sponsorSkippedSec: nextSec, sponsorSkippedCount: nextCount };
+        }),
+      }));
+
+      if (user) {
+        const timerKey = `sbstat:${profileId}`;
+        if (debounceTimers.current[timerKey]) clearTimeout(debounceTimers.current[timerKey]);
+        debounceTimers.current[timerKey] = setTimeout(() => {
+          updateDoc(doc(db, `users/${user.uid}/profiles`, profileId), {
+            sponsorSkippedSec: nextSec,
+            sponsorSkippedCount: nextCount,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }, 1200);
+      }
+    },
+    [activeProfile.id, activeProfile.sponsorSkippedSec, activeProfile.sponsorSkippedCount, user]
+  );
+
+  // Export & Import Profiles JSON Backup
+  const exportProfilesJson = useCallback(() => {
+    const payload = {
+      app: 'VeloTube',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      profiles: state.profiles,
+      buckets: state.buckets,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `velotube-profiles-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onNotify?.('Backup profil JSON diunduh');
+  }, [state.profiles, state.buckets, onNotify]);
+
+  const importProfilesJson = useCallback(
+    async (rawText: string) => {
+      try {
+        const parsed = JSON.parse(rawText) as {
+          profiles?: Array<Partial<YouTubeProfile>>;
+          buckets?: Record<string, Partial<ProfileDataBucket>>;
+        };
+        if (!Array.isArray(parsed.profiles) || parsed.profiles.length === 0) {
+          onNotify?.('Format file JSON profil tidak valid');
+          return false;
+        }
+
+        const sanitizedProfiles = parsed.profiles.slice(0, 12).map((p, idx) => hydrateProfile(p, idx));
+        const sanitizedBuckets: Record<string, ProfileDataBucket> = {};
+        for (const p of sanitizedProfiles) {
+          const b = parsed.buckets?.[p.id];
+          sanitizedBuckets[p.id] = {
+            subscriptions: Array.isArray(b?.subscriptions) ? b.subscriptions.slice(0, 50) : [],
+            playlists:
+              Array.isArray(b?.playlists) && b.playlists.length > 0
+                ? b.playlists.slice(0, 30)
+                : createDefaultBucket().playlists,
+            history: Array.isArray(b?.history) ? b.history.slice(0, 40) : [],
+          };
+        }
+
+        setState((prev) => ({
+          ...prev,
+          activeProfileId: sanitizedProfiles[0].id,
+          profiles: sanitizedProfiles,
+          buckets: sanitizedBuckets,
+        }));
+
+        if (user) {
+          const uid = user.uid;
+          await Promise.all(
+            sanitizedProfiles.map((prof) =>
+              setDoc(doc(db, `users/${uid}/profiles`, sanitizeId(prof.id)), {
+                ownerId: uid,
+                name: prof.name,
+                avatarKey: prof.avatarKey,
+                accentColor: prof.accentColor,
+                shortcutIndex: prof.shortcutIndex,
+                homeTopic: prof.homeTopic,
+                adFreeStreamPreferred: prof.adFreeStreamPreferred,
+                sponsorBlockEnabled: prof.sponsorBlockEnabled,
+                sponsorCategories: prof.sponsorCategories,
+                hideShorts: prof.hideShorts,
+                hideComments: prof.hideComments,
+                hideRelated: prof.hideRelated,
+                showDislikes: prof.showDislikes,
+                defaultSpeed: prof.defaultSpeed,
+                audioMode: prof.audioMode,
+                ambilightEnabled: prof.ambilightEnabled,
+                focusTimerMinutes: prof.focusTimerMinutes,
+                sponsorSkippedSec: prof.sponsorSkippedSec,
+                sponsorSkippedCount: prof.sponsorSkippedCount,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              }).catch(() => {})
+            )
+          );
+        }
+
+        onNotify?.(`${sanitizedProfiles.length} profil berhasil diimpor`);
+        return true;
+      } catch {
+        onNotify?.('Gagal membaca file JSON profil');
+        return false;
+      }
+    },
+    [user, onNotify]
   );
 
   const toggleSubscription = useCallback(
@@ -942,8 +1175,12 @@ export function useProfilesStore(onNotify?: (msg: string) => void) {
     switchProfile,
     toggleCompactRail,
     createProfile,
+    updateProfileMeta,
     deleteProfile,
     updateProfileExtensions,
+    recordSponsorSaved,
+    exportProfilesJson,
+    importProfilesJson,
     toggleSubscription,
     saveVideoToPlaylist,
     createPlaylist,

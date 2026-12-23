@@ -24,12 +24,16 @@ import { UnifiedPlayer, type UnifiedPlayerHandle } from './components/UnifiedPla
 import { VideoCard } from './components/VideoCard';
 import { WatchDetailsPanel } from './components/WatchDetailsPanel';
 import { useProfilesStore } from './hooks/useProfilesStore';
-import { VISUAL_ASSETS } from './lib/assets';
+import { HOME_CATEGORIES, VISUAL_ASSETS } from './lib/assets';
 import {
   fetchDislikeStats,
+  fetchHomeFeedByCategory,
+  fetchSearchSuggestions,
   fetchSponsorSegments,
   fetchSubscriptionsFeed,
+  fetchVideoComments,
   fetchVideoDetail,
+  formatSavedDuration,
   looksLikeYouTubeUrl,
   resolveYouTubeUrl,
   searchYouTube,
@@ -39,12 +43,12 @@ import type {
   AppView,
   ChannelSubscription,
   DislikeStats,
+  HomeCategory,
   SponsorSegment,
   VideoChapter,
   VideoItem,
+  YouTubeComment,
 } from './types';
-
-const QUICK_TOPICS = ['4K Cinema', 'Teknologi', 'Lo-Fi Live', 'Dokumenter', 'Podcast', 'Gaming'];
 
 export default function App() {
   const [toast, setToast] = useState<string | null>(null);
@@ -62,8 +66,13 @@ export default function App() {
   const [view, setView] = useState<AppView>('home');
   const [profileModalOpen, setProfileModalOpen] = useState(false);
 
-  // Search & Home Feed state
+  // Search, Autocomplete & Home Feed state
   const [searchInput, setSearchInput] = useState('');
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(-1);
+  const [homeCategory, setHomeCategory] = useState<HomeCategory>('all');
+  const [searchModeQuery, setSearchModeQuery] = useState<string | null>(null);
   const [feedVideos, setFeedVideos] = useState<VideoItem[]>([]);
   const [feedLoading, setFeedLoading] = useState(true);
   const [feedError, setFeedError] = useState<string | null>(null);
@@ -83,6 +92,8 @@ export default function App() {
   const [activeVideo, setActiveVideo] = useState<VideoItem | null>(null);
   const [videoDetail, setVideoDetail] = useState<VideoDetailResponse | null>(null);
   const [videoLoading, setVideoLoading] = useState(false);
+  const [comments, setComments] = useState<YouTubeComment[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
   const [sponsorSegments, setSponsorSegments] = useState<SponsorSegment[]>([]);
   const [totalSavedSec, setTotalSavedSec] = useState(0);
   const [dislikeStats, setDislikeStats] = useState<DislikeStats>({
@@ -95,12 +106,14 @@ export default function App() {
   const [queue, setQueue] = useState<VideoItem[]>([]);
   const [playbackRate, setPlaybackRate] = useState(activeProfile.defaultSpeed);
   const [loopVideo, setLoopVideo] = useState(false);
+  const [autoplayNext, setAutoplayNext] = useState(true);
   const [abLoop, setAbLoop] = useState<{ a: number | null; b: number | null }>({ a: null, b: null });
   const [theaterMode, setTheaterMode] = useState(false);
   const [focusRemainingSec, setFocusRemainingSec] = useState<number | null>(null);
 
   const playerRef = useRef<UnifiedPlayerHandle | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const omniboxRef = useRef<HTMLFormElement | null>(null);
 
   // Sync default playback speed & focus timer whenever active profile changes
   useEffect(() => {
@@ -124,15 +137,76 @@ export default function App() {
     return () => clearInterval(timer);
   }, [focusRemainingSec, activeVideo, activeProfile.name, notify]);
 
-  // Load profile home feed when profile or hideShorts changes
-  const loadHomeFeed = useCallback(
-    async (topic: string, hideShorts: boolean) => {
+  // Reset Home category & clear search mode when switching profile
+  useEffect(() => {
+    setHomeCategory('all');
+    setSearchModeQuery(null);
+  }, [activeProfile.id]);
+
+  // Debounced live search autocomplete suggestions
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed.length < 2 || looksLikeYouTubeUrl(trimmed)) {
+      setSuggestions([]);
+      setActiveSuggestionIdx(-1);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void fetchSearchSuggestions(trimmed)
+        .then((items) => {
+          if (!cancelled) {
+            setSuggestions(items);
+            setActiveSuggestionIdx(-1);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setSuggestions([]);
+        });
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchInput]);
+
+  // Dismiss autocomplete on outside click
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      if (omniboxRef.current && !omniboxRef.current.contains(e.target as Node)) {
+        setShowSuggestions(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, []);
+
+  const subscribedChannelIdsKey = useMemo(
+    () =>
+      activeBucket.subscriptions
+        .map((s) => s.channelId)
+        .filter((id) => /^UC[a-zA-Z0-9_-]{22}$/.test(id))
+        .slice(0, 10)
+        .join(','),
+    [activeBucket.subscriptions]
+  );
+
+  // Load blended / categorized YouTube Home feed
+  const loadCategoryFeed = useCallback(
+    async (category: HomeCategory, topic: string, channelIdsKey: string, hideShorts: boolean) => {
       setFeedLoading(true);
       setFeedError(null);
       setResolvedChannel(null);
       setResolvedPlaylistTitle(null);
+      setSearchModeQuery(null);
       try {
-        const items = await searchYouTube(topic, hideShorts);
+        const channelIds = channelIdsKey ? channelIdsKey.split(',') : [];
+        const items = await fetchHomeFeedByCategory({
+          category,
+          topic,
+          channelIds,
+          hideShorts,
+        });
         setFeedVideos(items);
       } catch (err) {
         setFeedError(err instanceof Error ? err.message : 'Gagal memuat video.');
@@ -143,9 +217,40 @@ export default function App() {
     []
   );
 
+  const runSearchQuery = useCallback(async (query: string, hideShorts: boolean) => {
+    const clean = query.trim();
+    if (!clean) return;
+    setFeedLoading(true);
+    setFeedError(null);
+    setResolvedChannel(null);
+    setResolvedPlaylistTitle(null);
+    setSearchModeQuery(clean);
+    setShowSuggestions(false);
+    try {
+      const items = await searchYouTube(clean, hideShorts);
+      setFeedVideos(items);
+    } catch (err) {
+      setFeedError(err instanceof Error ? err.message : 'Gagal mencari video.');
+    } finally {
+      setFeedLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
-    void loadHomeFeed(activeProfile.homeTopic, activeProfile.hideShorts);
-  }, [activeProfile.id, activeProfile.homeTopic, activeProfile.hideShorts, loadHomeFeed]);
+    void loadCategoryFeed(
+      homeCategory,
+      activeProfile.homeTopic,
+      subscribedChannelIdsKey,
+      activeProfile.hideShorts
+    );
+  }, [
+    activeProfile.id,
+    activeProfile.homeTopic,
+    activeProfile.hideShorts,
+    homeCategory,
+    subscribedChannelIdsKey,
+    loadCategoryFeed,
+  ]);
 
   // Load Subscriptions RSS feed when opening subscriptions view
   useEffect(() => {
@@ -169,6 +274,8 @@ export default function App() {
       setActiveVideo(video);
       setView('watch');
       setVideoLoading(true);
+      setCommentsLoading(true);
+      setComments([]);
       setAbLoop({ a: null, b: null });
       setTotalSavedSec(0);
       setSponsorSegments([]);
@@ -177,12 +284,13 @@ export default function App() {
 
       window.scrollTo({ top: 0, behavior: 'smooth' });
 
-      const [detailRes, sbRes, rydRes] = await Promise.all([
+      const [detailRes, sbRes, rydRes, commentsRes] = await Promise.all([
         fetchVideoDetail(video.videoId, activeProfile.hideShorts).catch(() => null),
         activeProfile.sponsorBlockEnabled
           ? fetchSponsorSegments(video.videoId, activeProfile.sponsorCategories)
           : Promise.resolve([]),
         fetchDislikeStats(video.videoId),
+        fetchVideoComments(video.videoId).catch(() => ({ comments: [], available: false })),
       ]);
 
       if (detailRes) {
@@ -191,7 +299,9 @@ export default function App() {
       }
       setSponsorSegments(sbRes);
       setDislikeStats(rydRes);
+      setComments(commentsRes.comments || []);
       setVideoLoading(false);
+      setCommentsLoading(false);
     },
     [activeProfile.hideShorts, activeProfile.sponsorBlockEnabled, activeProfile.sponsorCategories]
   );
@@ -211,12 +321,20 @@ export default function App() {
   // Handle Omnibox Search or Smart YouTube URL Paste
   const handleOmniboxSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const raw = searchInput.trim();
+    const chosen =
+      showSuggestions && activeSuggestionIdx >= 0 && suggestions[activeSuggestionIdx]
+        ? suggestions[activeSuggestionIdx]
+        : searchInput;
+    const raw = chosen.trim();
     if (!raw) return;
+
+    setShowSuggestions(false);
+    setSearchInput(raw);
 
     if (looksLikeYouTubeUrl(raw) || /^[a-zA-Z0-9_-]{11}$/.test(raw)) {
       setFeedLoading(true);
       setFeedError(null);
+      setSearchModeQuery(null);
       try {
         const resolved = await resolveYouTubeUrl(raw);
         if (resolved.type === 'video') {
@@ -263,7 +381,7 @@ export default function App() {
     }
 
     setView('home');
-    void loadHomeFeed(raw, activeProfile.hideShorts);
+    void runSearchQuery(raw, activeProfile.hideShorts);
   };
 
   // Global desktop keyboard shortcuts (T = Theater, I = Mini-Player, / = Search)
@@ -319,7 +437,7 @@ export default function App() {
     if (wl) void store.saveVideoToPlaylist(wl.id, video);
   };
 
-  const handleVideoEnded = useCallback(() => {
+  const playNextVideo = useCallback(() => {
     if (!activeVideo) return;
     if (queue.length > 0) {
       const idx = queue.findIndex((q) => q.videoId === activeVideo.videoId);
@@ -333,6 +451,20 @@ export default function App() {
       void openVideo(nextUp);
     }
   }, [activeVideo, queue, videoDetail?.related, openVideo]);
+
+  const handleVideoEnded = useCallback(() => {
+    if (!autoplayNext) return;
+    playNextVideo();
+  }, [autoplayNext, playNextVideo]);
+
+  const hasNextVideo = useMemo(() => {
+    if (!activeVideo) return false;
+    if (queue.length > 1) {
+      const idx = queue.findIndex((q) => q.videoId === activeVideo.videoId);
+      if (idx >= 0 && idx + 1 < queue.length) return true;
+    }
+    return (videoDetail?.related?.length ?? 0) > 0;
+  }, [activeVideo, queue, videoDetail?.related]);
 
   const handleAddChannelByUrl = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -383,7 +515,7 @@ export default function App() {
             onClick={() => setView('home')}
             className="flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-none"
           >
-            <span className="w-7 h-7 rounded-lg bg-[#E11D48] flex items-center justify-center shrink-0">
+            <span className="w-7 h-7 rounded-lg bg-[var(--primary)] flex items-center justify-center shrink-0">
               <Play className="w-3.5 h-3.5 text-white fill-white ml-0.5" />
             </span>
             <span className="font-display text-[17px] font-bold tracking-tight text-white">
@@ -392,22 +524,43 @@ export default function App() {
           </button>
         </div>
 
-        {/* Zone 2: Unified Search & Smart YouTube Link Omnibox */}
-        <form onSubmit={handleOmniboxSubmit} className="flex-1 max-w-xl">
+        {/* Zone 2: Unified Search, Live Autocomplete & Smart YouTube Link Omnibox */}
+        <form ref={omniboxRef} onSubmit={handleOmniboxSubmit} className="relative flex-1 max-w-xl">
           <div className="relative flex items-center">
             <Search className="w-4 h-4 text-[#71717A] absolute left-3.5 pointer-events-none" />
             <input
               ref={searchInputRef}
               type="text"
               value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
+              onFocus={() => setShowSuggestions(true)}
+              onChange={(e) => {
+                setSearchInput(e.target.value);
+                setShowSuggestions(true);
+              }}
+              onKeyDown={(e) => {
+                if (!showSuggestions || suggestions.length === 0) return;
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setActiveSuggestionIdx((i) => (i + 1) % suggestions.length);
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setActiveSuggestionIdx((i) => (i <= 0 ? suggestions.length - 1 : i - 1));
+                } else if (e.key === 'Escape') {
+                  setShowSuggestions(false);
+                }
+              }}
               placeholder="Cari YouTube atau tempel link..."
-              className="w-full h-10 pl-10 pr-9 rounded-full bg-[#121215] border border-[#26262C] focus:border-[#E11D48] text-sm text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none transition-colors"
+              autoComplete="off"
+              className="w-full h-10 pl-10 pr-9 rounded-full bg-[#121215] border border-[#26262C] focus:border-[var(--primary)] text-sm text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none transition-colors"
             />
             {searchInput && (
               <button
                 type="button"
-                onClick={() => setSearchInput('')}
+                onClick={() => {
+                  setSearchInput('');
+                  setSuggestions([]);
+                  setShowSuggestions(false);
+                }}
                 aria-label="Bersihkan pencarian"
                 className="absolute right-2.5 w-6 h-6 rounded-full hover:bg-[#26262C] flex items-center justify-center text-[#A1A1AA]"
               >
@@ -415,6 +568,35 @@ export default function App() {
               </button>
             )}
           </div>
+
+          {showSuggestions && suggestions.length > 0 && (
+            <div className="absolute left-0 right-0 top-12 z-40 rounded-2xl bg-[#121215] border border-[#26262C] py-1.5 shadow-2xl overflow-hidden">
+              {suggestions.map((item, idx) => {
+                const highlighted = idx === activeSuggestionIdx;
+                return (
+                  <button
+                    key={item}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setSearchInput(item);
+                      setShowSuggestions(false);
+                      setView('home');
+                      void runSearchQuery(item, activeProfile.hideShorts);
+                    }}
+                    className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-sm transition-colors ${
+                      highlighted
+                        ? 'bg-[#18181C] text-white'
+                        : 'text-[#D4D4D8] hover:bg-[#18181C] hover:text-white'
+                    }`}
+                  >
+                    <Search className="w-3.5 h-3.5 text-[#71717A] shrink-0" />
+                    <span className="truncate">{item}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </form>
 
         {/* Zone 3: Single Primary Action Cluster (Install App / Active Profile Avatar) */}
@@ -424,7 +606,7 @@ export default function App() {
             type="button"
             onClick={() => setProfileModalOpen(true)}
             title={`Profil aktif: ${activeProfile.name} (Klik untuk ganti)`}
-            className="relative w-10 h-10 rounded-xl overflow-hidden border border-[#E11D48] shrink-0 transition-transform active:scale-95"
+            className="relative w-10 h-10 rounded-xl overflow-hidden border border-[var(--primary)] shrink-0 transition-transform active:scale-95"
           >
             <img
               src={VISUAL_ASSETS.avatars[activeProfile.avatarKey]}
@@ -474,7 +656,7 @@ export default function App() {
                         store.compactRail ? 'justify-center' : ''
                       } ${
                         isActive
-                          ? 'bg-[#18181C] text-white ring-1 ring-[#E11D48]/70'
+                          ? 'bg-[#18181C] text-white ring-1 ring-[var(--primary)]/75'
                           : 'text-[#A1A1AA] hover:bg-[#121215] hover:text-[#F4F4F5]'
                       }`}
                     >
@@ -526,7 +708,7 @@ export default function App() {
                       store.compactRail ? 'justify-center px-0' : ''
                     } ${
                       active
-                        ? 'bg-[#E11D48] text-white'
+                        ? 'bg-[var(--primary)] text-white'
                         : 'text-[#A1A1AA] hover:bg-[#121215] hover:text-[#F4F4F5]'
                     }`}
                   >
@@ -582,7 +764,7 @@ export default function App() {
                 title="Sinkronkan Cloud dengan Google"
                 className={`w-full h-10 rounded-xl bg-[#121215] hover:bg-[#18181C] border border-[#26262C] text-xs font-medium text-[#F4F4F5] flex items-center justify-center gap-2 transition-colors whitespace-nowrap`}
               >
-                <CloudOff className="w-4 h-4 text-[#E11D48] shrink-0" />
+                <CloudOff className="w-4 h-4 text-[var(--primary)] shrink-0" />
                 {!store.compactRail && <span>Sinkron Cloud</span>}
               </button>
             )}
@@ -610,11 +792,15 @@ export default function App() {
                     video={activeVideo}
                     streamUrl={videoDetail?.playback.streamUrl || null}
                     audioUrl={videoDetail?.playback.audioUrl || null}
+                    qualities={videoDetail?.playback.qualities || []}
+                    subtitles={videoDetail?.playback.subtitles || []}
                     adFreeStreamPreferred={activeProfile.adFreeStreamPreferred}
                     segments={sponsorSegments}
                     sponsorBlockEnabled={activeProfile.sponsorBlockEnabled}
                     playbackRate={playbackRate}
                     loopVideo={loopVideo}
+                    autoplayNext={autoplayNext}
+                    hasNextVideo={hasNextVideo}
                     abLoop={abLoop}
                     audioMode={activeProfile.audioMode}
                     ambilightEnabled={activeProfile.ambilightEnabled}
@@ -627,9 +813,19 @@ export default function App() {
                     onToggleAudioMode={() =>
                       store.updateProfileExtensions({ audioMode: !activeProfile.audioMode })
                     }
+                    onToggleAutoplay={() => {
+                      setAutoplayNext((v) => {
+                        notify(!v ? 'Autoplay aktif' : 'Autoplay nonaktif');
+                        return !v;
+                      });
+                    }}
+                    onNextVideo={playNextVideo}
                     onTimeSync={(pos, dur) => store.recordWatchHistory(activeVideo, pos, dur)}
                     onVideoEnded={handleVideoEnded}
-                    onSponsorSkipped={(_seg, saved) => setTotalSavedSec((prev) => prev + saved)}
+                    onSponsorSkipped={(_seg, saved) => {
+                      setTotalSavedSec((prev) => prev + saved);
+                      store.recordSponsorSaved(saved);
+                    }}
                   />
 
                   {view === 'watch' && (
@@ -639,6 +835,8 @@ export default function App() {
                       channelMeta={videoDetail?.channelMeta || { avatar: null, subscriberCount: null }}
                       dislikes={dislikeStats}
                       segments={sponsorSegments}
+                      comments={comments}
+                      commentsLoading={commentsLoading}
                       totalSavedSec={totalSavedSec}
                       profile={activeProfile}
                       isSubscribed={isCurrentSubscribed}
@@ -786,14 +984,23 @@ export default function App() {
                       <h1 className="font-display text-lg sm:text-xl font-bold text-white">
                         {resolvedChannel
                           ? resolvedChannel.name
-                          : resolvedPlaylistTitle || activeProfile.name}
+                          : resolvedPlaylistTitle ||
+                            (searchModeQuery ? `Hasil: ${searchModeQuery}` : activeProfile.name)}
                       </h1>
-                      <div className="flex items-center gap-2 text-xs text-[#A1A1AA]">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[#A1A1AA]">
                         {activeProfile.sponsorBlockEnabled && (
                           <span className="inline-flex items-center gap-1 text-[#4ADE80]">
                             <ShieldCheck className="w-3.5 h-3.5" />
                             SponsorBlock
                           </span>
+                        )}
+                        {activeProfile.sponsorSkippedSec > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono-num text-[#4ADE80]">
+                              Hemat {formatSavedDuration(activeProfile.sponsorSkippedSec)}
+                            </span>
+                          </>
                         )}
                         {activeProfile.hideShorts && (
                           <>
@@ -811,12 +1018,12 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Contextual Channel Subscribe / Playlist Play All / Topic Filters */}
+                  {/* Contextual Channel Subscribe / Playlist Play All / Reset Search */}
                   {resolvedChannel ? (
                     <button
                       type="button"
                       onClick={() => void store.toggleSubscription(resolvedChannel)}
-                      className="h-10 px-4 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] text-white text-xs font-semibold transition-colors"
+                      className="h-10 px-4 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
                     >
                       {activeBucket.subscriptions.some((s) => s.channelId === resolvedChannel.channelId)
                         ? 'Langganan Aktif'
@@ -826,39 +1033,79 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => void openVideo(feedVideos[0], feedVideos)}
-                      className="h-10 px-4 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                      className="h-10 px-4 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
                     >
                       <Play className="w-3.5 h-3.5 fill-white" />
                       Putar Semua
                     </button>
-                  ) : (
-                    <div className="flex items-center gap-1.5 overflow-x-auto max-w-full pb-0.5">
-                      {QUICK_TOPICS.map((topic) => (
-                        <button
-                          key={topic}
-                          type="button"
-                          onClick={() => {
-                            setSearchInput(topic);
-                            void loadHomeFeed(topic, activeProfile.hideShorts);
-                          }}
-                          className="h-8 px-3 rounded-lg bg-black/60 hover:bg-[#18181C] border border-white/10 text-xs font-medium text-[#F4F4F5] whitespace-nowrap shrink-0 transition-colors"
-                        >
-                          {topic}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  ) : searchModeQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchInput('');
+                        void loadCategoryFeed(
+                          homeCategory,
+                          activeProfile.homeTopic,
+                          subscribedChannelIdsKey,
+                          activeProfile.hideShorts
+                        );
+                      }}
+                      className="h-9 px-3.5 rounded-xl bg-black/65 hover:bg-[#18181C] border border-white/15 text-xs font-medium text-white whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      Kembali ke Beranda
+                    </button>
+                  ) : null}
                 </div>
+              </div>
+
+              {/* YouTube-Style Home Category Tabs (Blended Untuk Anda + Trending ID + Live + etc.) */}
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                {HOME_CATEGORIES.map((cat) => {
+                  const active = !searchModeQuery && !resolvedChannel && !resolvedPlaylistTitle && homeCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => {
+                        setSearchInput('');
+                        if (homeCategory === cat.id && (searchModeQuery || resolvedChannel || resolvedPlaylistTitle)) {
+                          void loadCategoryFeed(
+                            cat.id,
+                            activeProfile.homeTopic,
+                            subscribedChannelIdsKey,
+                            activeProfile.hideShorts
+                          );
+                        } else {
+                          setHomeCategory(cat.id);
+                        }
+                      }}
+                      className={`h-9 px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                        active
+                          ? 'bg-[var(--primary)] text-white'
+                          : 'bg-[#121215] border border-[#26262C] text-[#A1A1AA] hover:text-white hover:bg-[#18181C]'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Error State */}
               {feedError && (
-                <div className="rounded-xl bg-[#121215] border border-[#E11D48]/40 p-4 flex items-center justify-between gap-3 text-sm">
+                <div className="rounded-xl bg-[#121215] border border-[var(--primary)]/40 p-4 flex items-center justify-between gap-3 text-sm">
                   <span className="text-[#F4F4F5]">{feedError}</span>
                   <button
                     type="button"
-                    onClick={() => void loadHomeFeed(activeProfile.homeTopic, activeProfile.hideShorts)}
-                    className="px-3.5 py-2 rounded-lg bg-[#E11D48] text-white text-xs font-semibold shrink-0"
+                    onClick={() =>
+                      void loadCategoryFeed(
+                        homeCategory,
+                        activeProfile.homeTopic,
+                        subscribedChannelIdsKey,
+                        activeProfile.hideShorts
+                      )
+                    }
+                    className="px-3.5 py-2 rounded-lg bg-[var(--primary)] text-white text-xs font-semibold shrink-0"
                   >
                     Coba Lagi
                   </button>
@@ -883,9 +1130,15 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setSearchInput('');
-                      void loadHomeFeed(activeProfile.homeTopic, activeProfile.hideShorts);
+                      setHomeCategory('all');
+                      void loadCategoryFeed(
+                        'all',
+                        activeProfile.homeTopic,
+                        subscribedChannelIdsKey,
+                        activeProfile.hideShorts
+                      );
                     }}
-                    className="h-10 px-4 rounded-xl bg-[#E11D48] text-white text-xs font-semibold"
+                    className="h-10 px-4 rounded-xl bg-[var(--primary)] text-white text-xs font-semibold"
                   >
                     Muat Beranda
                   </button>
@@ -925,11 +1178,11 @@ export default function App() {
                     value={channelUrlDraft}
                     onChange={(e) => setChannelUrlDraft(e.target.value)}
                     placeholder="Tempel link channel (youtube.com/@...)"
-                    className="flex-1 sm:w-72 h-10 px-3.5 rounded-xl bg-[#121215] border border-[#26262C] text-xs text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none focus:border-[#E11D48]"
+                    className="flex-1 sm:w-72 h-10 px-3.5 rounded-xl bg-[#121215] border border-[#26262C] text-xs text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none focus:border-[var(--primary)]"
                   />
                   <button
                     type="submit"
-                    className="h-10 px-4 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] text-white text-xs font-semibold shrink-0"
+                    className="h-10 px-4 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-semibold shrink-0"
                   >
                     Tambah
                   </button>
@@ -972,7 +1225,7 @@ export default function App() {
                           type="button"
                           onClick={() => void store.toggleSubscription(ch)}
                           aria-label={`Hapus ${ch.name}`}
-                          className="p-1 text-[#71717A] hover:text-[#E11D48]"
+                          className="p-1 text-[#71717A] hover:text-[var(--primary)]"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -1021,7 +1274,7 @@ export default function App() {
                       onClick={() => setSelectedPlaylistId(pl.id)}
                       className={`h-10 px-4 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
                         selectedPlaylist?.id === pl.id
-                          ? 'bg-[#E11D48] text-white'
+                          ? 'bg-[var(--primary)] text-white'
                           : 'bg-[#121215] border border-[#26262C] text-[#A1A1AA] hover:text-white'
                       }`}
                     >
@@ -1046,7 +1299,7 @@ export default function App() {
                     onChange={(e) => setNewPlaylistDraft(e.target.value)}
                     placeholder="Playlist baru..."
                     maxLength={60}
-                    className="w-44 h-10 px-3 rounded-xl bg-[#121215] border border-[#26262C] text-xs text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none focus:border-[#E11D48]"
+                    className="w-44 h-10 px-3 rounded-xl bg-[#121215] border border-[#26262C] text-xs text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none focus:border-[var(--primary)]"
                   />
                   <button
                     type="submit"
@@ -1077,7 +1330,7 @@ export default function App() {
                         }));
                         void openVideo(queueVids[0], queueVids);
                       }}
-                      className="h-9 px-4 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                      className="h-9 px-4 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5"
                     >
                       <Play className="w-3.5 h-3.5 fill-white" />
                       Putar Semua
@@ -1166,7 +1419,7 @@ export default function App() {
                           type="button"
                           onClick={() => void store.removeHistoryEntry(h.videoId)}
                           aria-label="Hapus dari riwayat"
-                          className="absolute top-2 left-2 w-8 h-8 rounded-lg bg-black/80 hover:bg-[#E11D48] text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                          className="absolute top-2 left-2 w-8 h-8 rounded-lg bg-black/80 hover:bg-[var(--primary)] text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1193,7 +1446,7 @@ export default function App() {
                     {store.user ? (
                       <Cloud className="w-5 h-5 text-[#4ADE80]" />
                     ) : (
-                      <CloudOff className="w-5 h-5 text-[#E11D48]" />
+                      <CloudOff className="w-5 h-5 text-[var(--primary)]" />
                     )}
                   </div>
                   <div className="min-w-0">
@@ -1217,7 +1470,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={store.signInWithGoogle}
-                    className="h-10 px-4 rounded-xl bg-[#E11D48] text-white text-xs font-semibold shrink-0"
+                    className="h-10 px-4 rounded-xl bg-[var(--primary)] text-white text-xs font-semibold shrink-0"
                   >
                     Masuk
                   </button>
@@ -1246,7 +1499,7 @@ export default function App() {
                 type="button"
                 onClick={() => setView(tab.id)}
                 className={`min-h-[48px] flex flex-col items-center justify-center gap-1 transition-colors ${
-                  active ? 'text-[#E11D48]' : 'text-[#A1A1AA]'
+                  active ? 'text-[var(--primary)]' : 'text-[#A1A1AA]'
                 }`}
               >
                 {tab.icon}
@@ -1265,7 +1518,7 @@ export default function App() {
               src={VISUAL_ASSETS.avatars[activeProfile.avatarKey]}
               alt={activeProfile.name}
               referrerPolicy="no-referrer"
-              className="w-6 h-6 rounded-md object-cover ring-1 ring-[#E11D48]"
+              className="w-6 h-6 rounded-md object-cover ring-1 ring-[var(--primary)]"
             />
             <span className="text-[10px] font-medium tracking-tight max-w-[56px] truncate">
               {activeProfile.name}
@@ -1274,7 +1527,7 @@ export default function App() {
         </div>
       </nav>
 
-      {/* Profile Switcher / Creator Modal & Bottom Sheet */}
+      {/* Profile Switcher / Editor / JSON Backup Modal & Bottom Sheet */}
       <ProfileModal
         open={profileModalOpen}
         profiles={store.profiles}
@@ -1282,7 +1535,10 @@ export default function App() {
         onClose={() => setProfileModalOpen(false)}
         onSwitch={store.switchProfile}
         onCreate={(input) => void store.createProfile(input)}
+        onEdit={(id, patch) => void store.updateProfileMeta(id, patch)}
         onDelete={(id) => void store.deleteProfile(id)}
+        onExportJson={store.exportProfilesJson}
+        onImportJson={store.importProfilesJson}
       />
 
       {/* Compact Toast Feedback */}

@@ -1,9 +1,13 @@
 import type {
   DislikeStats,
+  HomeCategory,
   SponsorCategory,
   SponsorSegment,
+  SubtitleTrack,
   VideoChapter,
   VideoItem,
+  VideoQualityOption,
+  YouTubeComment,
 } from '../types';
 
 export interface VideoDetailResponse {
@@ -14,6 +18,8 @@ export interface VideoDetailResponse {
     streamUrl: string | null;
     audioUrl: string | null;
     hlsUrl: string | null;
+    qualities: VideoQualityOption[];
+    subtitles: SubtitleTrack[];
     source: 'piped' | 'nocookie';
   };
   channelMeta: {
@@ -37,6 +43,35 @@ export function looksLikeYouTubeUrl(input: string): boolean {
   return /^(https?:\/\/)?(www\.|m\.|music\.)?(youtube\.com|youtu\.be)\//i.test(trimmed);
 }
 
+export async function fetchSearchSuggestions(query: string): Promise<string[]> {
+  const clean = query.trim();
+  if (clean.length < 2 || looksLikeYouTubeUrl(clean)) return [];
+  const res = await fetch(`/api/youtube/suggest?q=${encodeURIComponent(clean)}`);
+  if (!res.ok) return [];
+  const data = (await res.json()) as { suggestions?: string[] };
+  return data.suggestions || [];
+}
+
+export async function fetchHomeFeedByCategory(params: {
+  category: HomeCategory;
+  topic: string;
+  channelIds: string[];
+  hideShorts: boolean;
+}): Promise<VideoItem[]> {
+  const qs = new URLSearchParams({
+    category: params.category,
+    topic: params.topic,
+    hideShorts: String(params.hideShorts),
+  });
+  if (params.channelIds.length > 0) {
+    qs.set('channelIds', params.channelIds.slice(0, 10).join(','));
+  }
+  const res = await fetch(`/api/youtube/home?${qs.toString()}`);
+  if (!res.ok) throw new Error('Gagal memuat beranda YouTube.');
+  const data = (await res.json()) as { videos?: VideoItem[] };
+  return data.videos || [];
+}
+
 export async function searchYouTube(query: string, hideShorts: boolean): Promise<VideoItem[]> {
   const params = new URLSearchParams({
     q: query.trim(),
@@ -53,6 +88,15 @@ export async function fetchVideoDetail(videoId: string, hideShorts: boolean): Pr
   const res = await fetch(`/api/youtube/video/${encodeURIComponent(videoId)}?${params.toString()}`);
   if (!res.ok) throw new Error('Gagal memuat detail video.');
   return (await res.json()) as VideoDetailResponse;
+}
+
+export async function fetchVideoComments(videoId: string): Promise<{
+  comments: YouTubeComment[];
+  available: boolean;
+}> {
+  const res = await fetch(`/api/youtube/comments/${encodeURIComponent(videoId)}`);
+  if (!res.ok) return { comments: [], available: false };
+  return (await res.json()) as { comments: YouTubeComment[]; available: boolean };
 }
 
 export async function resolveYouTubeUrl(url: string): Promise<ResolveResult> {
@@ -110,6 +154,18 @@ export function formatTime(sec: number): string {
     return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export function formatSavedDuration(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0d';
+  const total = Math.floor(sec);
+  if (total < 60) return `${total}d`;
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  if (m < 60) return s > 0 ? `${m}m ${s}d` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const remM = m % 60;
+  return `${h}j ${remM}m`;
 }
 
 export function formatCompactCount(num: number): string {

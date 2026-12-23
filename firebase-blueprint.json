@@ -20,6 +20,7 @@
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "minLength": 1, "maxLength": 40 },
         "avatarKey": { "type": "string", "enum": ["personal", "work", "music", "gaming"] },
+        "accentColor": { "type": "string", "enum": ["crimson", "amber", "sky", "emerald", "violet"] },
         "shortcutIndex": { "type": "number" },
         "homeTopic": { "type": "string", "minLength": 1, "maxLength": 80 },
         "adFreeStreamPreferred": { "type": "boolean" },
@@ -33,6 +34,8 @@
         "audioMode": { "type": "boolean" },
         "ambilightEnabled": { "type": "boolean" },
         "focusTimerMinutes": { "type": "number" },
+        "sponsorSkippedSec": { "type": "number" },
+        "sponsorSkippedCount": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

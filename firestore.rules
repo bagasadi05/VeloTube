@@ -61,16 +61,18 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'name', 'avatarKey', 'shortcutIndex', 'homeTopic',
+          'ownerId', 'name', 'avatarKey', 'accentColor', 'shortcutIndex', 'homeTopic',
           'adFreeStreamPreferred', 'sponsorBlockEnabled', 'sponsorCategories',
           'hideShorts', 'hideComments', 'hideRelated', 'showDislikes',
           'defaultSpeed', 'audioMode', 'ambilightEnabled', 'focusTimerMinutes',
+          'sponsorSkippedSec', 'sponsorSkippedCount',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId == userId
         && isValidId(data.ownerId)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
         && data.avatarKey in ['personal', 'work', 'music', 'gaming']
+        && (!('accentColor' in data) || data.accentColor in ['crimson', 'amber', 'sky', 'emerald', 'violet'])
         && data.shortcutIndex is number && data.shortcutIndex >= 1 && data.shortcutIndex <= 20
         && data.homeTopic is string && data.homeTopic.size() >= 1 && data.homeTopic.size() <= 80
         && data.adFreeStreamPreferred is bool
@@ -86,6 +88,8 @@ service cloud.firestore {
         && data.audioMode is bool
         && data.ambilightEnabled is bool
         && data.focusTimerMinutes is number && data.focusTimerMinutes >= 0 && data.focusTimerMinutes <= 240
+        && (!('sponsorSkippedSec' in data) || (data.sponsorSkippedSec is number && data.sponsorSkippedSec >= 0 && data.sponsorSkippedSec <= 10000000))
+        && (!('sponsorSkippedCount' in data) || (data.sponsorSkippedCount is number && data.sponsorSkippedCount >= 0 && data.sponsorSkippedCount <= 1000000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -175,12 +179,15 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'avatarKey', 'shortcutIndex', 'homeTopic', 'updatedAt'
+              'name', 'avatarKey', 'accentColor', 'shortcutIndex', 'homeTopic', 'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
               'adFreeStreamPreferred', 'sponsorBlockEnabled', 'sponsorCategories',
               'hideShorts', 'hideComments', 'hideRelated', 'showDislikes',
               'defaultSpeed', 'audioMode', 'ambilightEnabled', 'focusTimerMinutes', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'sponsorSkippedSec', 'sponsorSkippedCount', 'updatedAt'
             ])
           );
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(profileId);

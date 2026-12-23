@@ -1,5 +1,17 @@
 export type AvatarKey = 'personal' | 'work' | 'music' | 'gaming';
 
+export type AccentKey = 'crimson' | 'amber' | 'sky' | 'emerald' | 'violet';
+
+export type HomeCategory =
+  | 'all'
+  | 'trending'
+  | 'music'
+  | 'gaming'
+  | 'live'
+  | 'podcast'
+  | 'tech'
+  | 'news';
+
 export type SponsorCategory =
   | 'sponsor'
   | 'selfpromo'
@@ -28,8 +40,11 @@ export interface YouTubeProfile extends ProfileExtensions {
   id: string;
   name: string;
   avatarKey: AvatarKey;
+  accentColor: AccentKey;
   shortcutIndex: number;
   homeTopic: string;
+  sponsorSkippedSec: number;
+  sponsorSkippedCount: number;
 }
 
 export interface VideoItem {
@@ -52,6 +67,29 @@ export interface VideoChapter {
   timeSec: number;
   label: string;
   timestamp: string;
+}
+
+export interface VideoQualityOption {
+  label: string;
+  height: number;
+  url: string;
+}
+
+export interface SubtitleTrack {
+  code: string;
+  name: string;
+  url: string;
+}
+
+export interface YouTubeComment {
+  id: string;
+  author: string;
+  avatar: string;
+  text: string;
+  likes: number;
+  published: string;
+  verified: boolean;
+  pinned: boolean;
 }
 
 export interface SponsorSegment {

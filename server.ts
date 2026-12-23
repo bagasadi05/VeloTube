@@ -188,27 +188,22 @@ async function fetchWithTimeout(url: string, timeoutMs = 4500, headers: Record<s
   }
 }
 
-async function resolveCleanStream(videoId: string): Promise<{
+interface CleanStreamPayload {
   streamUrl: string | null;
   audioUrl: string | null;
   hlsUrl: string | null;
+  qualities: Array<{ label: string; height: number; url: string }>;
+  subtitles: Array<{ code: string; name: string; url: string }>;
   source: 'piped' | 'nocookie';
   channelAvatar: string | null;
   subscriberCount: string | null;
   fullDescription: string | null;
   relatedStreams: NormalizedVideo[];
-}> {
+}
+
+async function resolveCleanStream(videoId: string): Promise<CleanStreamPayload> {
   const cacheKey = `cleanstream:${videoId}`;
-  const cached = getCached<{
-    streamUrl: string | null;
-    audioUrl: string | null;
-    hlsUrl: string | null;
-    source: 'piped' | 'nocookie';
-    channelAvatar: string | null;
-    subscriberCount: string | null;
-    fullDescription: string | null;
-    relatedStreams: NormalizedVideo[];
-  }>(cacheKey);
+  const cached = getCached<CleanStreamPayload>(cacheKey);
   if (cached) return cached;
 
   for (const base of PIPED_INSTANCES) {
@@ -218,21 +213,44 @@ async function resolveCleanStream(videoId: string): Promise<{
       const data = (await res.json()) as Record<string, unknown>;
       const videoStreams = Array.isArray(data.videoStreams) ? (data.videoStreams as Array<Record<string, unknown>>) : [];
       const audioStreams = Array.isArray(data.audioStreams) ? (data.audioStreams as Array<Record<string, unknown>>) : [];
+      const rawSubtitles = Array.isArray(data.subtitles) ? (data.subtitles as Array<Record<string, unknown>>) : [];
 
-      // Prefer progressive (videoOnly === false) MP4 up to 720p/1080p for instant zero-ad HTML5 playback
       const progressive = videoStreams
         .filter((s) => s.videoOnly === false && typeof s.url === 'string' && String(s.mimeType || '').includes('mp4'))
         .sort((a, b) => (Number(b.height) || 0) - (Number(a.height) || 0));
+
+      const seenHeights = new Set<number>();
+      const qualities: Array<{ label: string; height: number; url: string }> = [];
+      for (const s of progressive) {
+        const height = Number(s.height) || 0;
+        const url = String(s.url || '');
+        if (!url.startsWith('https://') || height <= 0 || seenHeights.has(height)) continue;
+        seenHeights.add(height);
+        qualities.push({
+          label: String(s.quality || `${height}p`),
+          height,
+          url,
+        });
+      }
+
+      const subtitles: Array<{ code: string; name: string; url: string }> = [];
+      for (const sub of rawSubtitles) {
+        const url = String(sub.url || '');
+        if (!url.startsWith('https://')) continue;
+        subtitles.push({
+          code: String(sub.code || 'id').slice(0, 12),
+          name: String(sub.name || sub.code || 'Subtitle').slice(0, 40),
+          url,
+        });
+        if (subtitles.length >= 8) break;
+      }
 
       const bestAudio = audioStreams
         .filter((s) => typeof s.url === 'string' && String(s.mimeType || '').includes('mp4'))
         .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
 
       const hlsUrl = typeof data.hls === 'string' && data.hls.startsWith('https://') ? data.hls : null;
-      const streamUrl =
-        progressive[0] && typeof progressive[0].url === 'string' && progressive[0].url.startsWith('https://')
-          ? progressive[0].url
-          : null;
+      const streamUrl = qualities[0]?.url || null;
       const audioUrl =
         bestAudio[0] && typeof bestAudio[0].url === 'string' && bestAudio[0].url.startsWith('https://')
           ? bestAudio[0].url
@@ -266,11 +284,13 @@ async function resolveCleanStream(videoId: string): Promise<{
       }
 
       const subCountNum = typeof data.uploaderSubscriberCount === 'number' ? data.uploaderSubscriberCount : 0;
-      const result = {
+      const result: CleanStreamPayload = {
         streamUrl,
         audioUrl,
         hlsUrl,
-        source: (streamUrl ? 'piped' : 'nocookie') as 'piped' | 'nocookie',
+        qualities,
+        subtitles,
+        source: streamUrl ? 'piped' : 'nocookie',
         channelAvatar: typeof data.uploaderAvatar === 'string' ? data.uploaderAvatar : null,
         subscriberCount: subCountNum > 0 ? `${formatViews(subCountNum)} subscriber` : null,
         fullDescription: typeof data.description === 'string' ? data.description.replace(/<[^>]+>/g, ' ').trim() : null,
@@ -283,11 +303,13 @@ async function resolveCleanStream(videoId: string): Promise<{
     }
   }
 
-  const fallback = {
+  const fallback: CleanStreamPayload = {
     streamUrl: null,
     audioUrl: null,
     hlsUrl: null,
-    source: 'nocookie' as const,
+    qualities: [],
+    subtitles: [],
+    source: 'nocookie',
     channelAvatar: null,
     subscriberCount: null,
     fullDescription: null,
@@ -508,6 +530,8 @@ async function createServer() {
           streamUrl: streamInfo.streamUrl,
           audioUrl: streamInfo.audioUrl,
           hlsUrl: streamInfo.hlsUrl,
+          qualities: streamInfo.qualities,
+          subtitles: streamInfo.subtitles,
           source: streamInfo.source,
         },
         channelMeta: {
@@ -761,6 +785,216 @@ async function createServer() {
       return res.json(payload);
     } catch {
       return res.json({ available: false, likes: 0, dislikes: 0, rating: 0, viewCount: 0 });
+    }
+  });
+
+  // 7. Live YouTube Search Autocomplete Suggestions
+  app.get('/api/youtube/suggest', async (req, res) => {
+    try {
+      const q = String(req.query.q || '').trim().slice(0, 100);
+      if (q.length < 2) return res.json({ suggestions: [] });
+
+      const cacheKey = `suggest:${q.toLowerCase()}`;
+      const cached = getCached<{ suggestions: string[] }>(cacheKey);
+      if (cached) return res.json(cached);
+
+      const url = `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=id&gl=ID&q=${encodeURIComponent(q)}`;
+      const response = await fetchWithTimeout(url, 3000, {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      });
+      if (!response.ok) return res.json({ suggestions: [] });
+
+      const data = (await response.json()) as unknown;
+      const rawList = Array.isArray(data) && Array.isArray(data[1]) ? (data[1] as unknown[]) : [];
+      const suggestions = rawList
+        .map((item) => (typeof item === 'string' ? item : Array.isArray(item) ? String(item[0] || '') : ''))
+        .filter((s) => s.length > 0)
+        .slice(0, 8);
+
+      const payload = { suggestions };
+      setCached(cacheKey, payload, 1000 * 60 * 5);
+      return res.json(payload);
+    } catch {
+      return res.json({ suggestions: [] });
+    }
+  });
+
+  // 8. YouTube Home Feed (Trending Indonesia + Category Tabs + Blended Profile Feed)
+  app.get('/api/youtube/home', async (req, res) => {
+    try {
+      const category = String(req.query.category || 'all').trim().toLowerCase();
+      const topic = String(req.query.topic || 'trending indonesia').trim().slice(0, 100);
+      const hideShorts = req.query.hideShorts === 'true';
+      const channelIds = String(req.query.channelIds || '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter((id) => CHANNEL_ID_RE.test(id))
+        .slice(0, 6);
+
+      const cacheKey = `home:${category}:${topic.toLowerCase()}:${channelIds.sort().join(',')}:${hideShorts}`;
+      const cached = getCached<{ videos: NormalizedVideo[] }>(cacheKey);
+      if (cached) return res.json(cached);
+
+      const categoryQueries: Record<string, string> = {
+        trending: 'trending indonesia terbaru hari ini',
+        music: 'musik terbaru indonesia official music video hits',
+        gaming: 'gaming indonesia gameplay terbaru 4k',
+        live: 'live streaming youtube indonesia',
+        podcast: 'podcast indonesia full episode terbaru',
+        tech: 'review gadget teknologi indonesia terbaru',
+        news: 'berita indonesia hari ini terbaru live',
+      };
+
+      const fetchPipedTrendingID = async (): Promise<NormalizedVideo[]> => {
+        for (const base of PIPED_INSTANCES) {
+          try {
+            const r = await fetchWithTimeout(`${base}/trending?region=ID`, 2400);
+            if (!r.ok) continue;
+            const arr = (await r.json()) as Array<Record<string, unknown>>;
+            if (!Array.isArray(arr) || arr.length === 0) continue;
+            const mapped: NormalizedVideo[] = [];
+            for (const item of arr) {
+              const u = String(item.url || '');
+              const match = u.match(/[?&]v=([a-zA-Z0-9_-]{11})/);
+              if (!match) continue;
+              const vid = match[1];
+              const dur = typeof item.duration === 'number' ? item.duration : 0;
+              const views = typeof item.views === 'number' ? item.views : 0;
+              const isShort = Boolean(item.isShort) || (dur > 0 && dur <= 61);
+              mapped.push({
+                videoId: vid,
+                title: String(item.title || 'Video'),
+                channelName: String(item.uploaderName || 'YouTube'),
+                channelId: extractChannelIdFromUrl(String(item.uploaderUrl || '')),
+                channelUrl: item.uploaderUrl ? `https://www.youtube.com${String(item.uploaderUrl)}` : '',
+                thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+                durationSec: dur,
+                durationLabel: formatDuration(dur),
+                views,
+                viewsLabel: views > 0 ? `${formatViews(views)} ditonton` : '',
+                publishedLabel: String(item.uploadedDate || ''),
+                description: '',
+                isShort,
+              });
+            }
+            if (mapped.length > 0) return mapped;
+          } catch {
+            // Try next instance
+          }
+        }
+        return [];
+      };
+
+      const searchQueryVideos = async (qStr: string): Promise<NormalizedVideo[]> => {
+        try {
+          const result = await yts(qStr);
+          const rawVideos = Array.isArray(result.videos) ? result.videos : [];
+          return rawVideos
+            .map((v: unknown) => normalizeYtsVideo(v as Record<string, unknown>))
+            .filter((v: NormalizedVideo | null): v is NormalizedVideo => v !== null);
+        } catch {
+          return [];
+        }
+      };
+
+      let combined: NormalizedVideo[] = [];
+
+      if (category === 'all') {
+        const [trendingRes, topicRes, subsFeeds] = await Promise.all([
+          fetchPipedTrendingID().then((items) =>
+            items.length > 0 ? items : searchQueryVideos(categoryQueries.trending)
+          ),
+          searchQueryVideos(topic),
+          Promise.all(
+            channelIds.map(async (cid) => {
+              try {
+                const r = await fetchWithTimeout(`https://www.youtube.com/feeds/videos.xml?channel_id=${cid}`, 3000);
+                if (!r.ok) return [];
+                return parseYouTubeAtomFeed(await r.text(), cid).slice(0, 3);
+              } catch {
+                return [];
+              }
+            })
+          ),
+        ]);
+
+        const subVideos = subsFeeds.flat();
+        // Interleave Subscriptions + Profile Topic + Trending Indonesia for a rich YouTube-like Home feed
+        const maxLen = Math.max(trendingRes.length, topicRes.length, subVideos.length);
+        for (let i = 0; i < maxLen; i++) {
+          if (subVideos[i]) combined.push(subVideos[i]);
+          if (topicRes[i]) combined.push(topicRes[i]);
+          if (trendingRes[i]) combined.push(trendingRes[i]);
+        }
+      } else if (category === 'trending') {
+        const pipedTrending = await fetchPipedTrendingID();
+        combined = pipedTrending.length > 0 ? pipedTrending : await searchQueryVideos(categoryQueries.trending);
+      } else {
+        const qStr = categoryQueries[category] || topic;
+        combined = await searchQueryVideos(qStr);
+      }
+
+      const seen = new Set<string>();
+      const deduped: NormalizedVideo[] = [];
+      for (const v of combined) {
+        if (seen.has(v.videoId)) continue;
+        if (hideShorts && v.isShort) continue;
+        seen.add(v.videoId);
+        deduped.push(v);
+        if (deduped.length >= 28) break;
+      }
+
+      const payload = { videos: deduped };
+      setCached(cacheKey, payload, 1000 * 60 * 3);
+      return res.json(payload);
+    } catch (error) {
+      console.error('Home feed error:', error);
+      return res.status(502).json({ error: 'Gagal memuat beranda.', videos: [] });
+    }
+  });
+
+  // 9. Live Public YouTube Comments Proxy (Safe plain-text stripped)
+  app.get('/api/youtube/comments/:id', async (req, res) => {
+    try {
+      const videoId = String(req.params.id || '').trim();
+      if (!VIDEO_ID_RE.test(videoId)) {
+        return res.status(400).json({ comments: [], available: false });
+      }
+
+      const cacheKey = `comments:${videoId}`;
+      const cached = getCached<{ comments: unknown[]; available: boolean }>(cacheKey);
+      if (cached) return res.json(cached);
+
+      for (const base of PIPED_INSTANCES) {
+        try {
+          const r = await fetchWithTimeout(`${base}/comments/${videoId}`, 3200);
+          if (!r.ok) continue;
+          const data = (await r.json()) as { comments?: Array<Record<string, unknown>> };
+          const raw = Array.isArray(data.comments) ? data.comments : [];
+          const comments = raw.slice(0, 30).map((c, idx) => ({
+            id: String(c.commentId || `c-${idx}`),
+            author: String(c.author || 'YouTube User').slice(0, 80),
+            avatar: typeof c.thumbnail === 'string' && c.thumbnail.startsWith('https://') ? c.thumbnail : '',
+            text: decodeXmlEntities(String(c.commentText || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')).trim().slice(0, 800),
+            likes: Number(c.likeCount || 0),
+            published: String(c.commentedTime || ''),
+            verified: Boolean(c.verified),
+            pinned: Boolean(c.pinned),
+          })).filter((c) => c.text.length > 0);
+
+          const payload = { comments, available: true };
+          setCached(cacheKey, payload, 1000 * 60 * 5);
+          return res.json(payload);
+        } catch {
+          // Try next mirror
+        }
+      }
+
+      const empty = { comments: [], available: false };
+      setCached(cacheKey, empty, 1000 * 60 * 2);
+      return res.json(empty);
+    } catch {
+      return res.json({ comments: [], available: false });
     }
   });
 

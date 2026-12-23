@@ -26,7 +26,7 @@ export const PWAInstallTrigger: React.FC<{ compact?: boolean }> = ({ compact = f
           compact ? 'w-10 h-10' : 'h-10 px-3.5 text-xs font-medium'
         }`}
       >
-        <Download className="w-4 h-4 text-[#E11D48] shrink-0" />
+        <Download className="w-4 h-4 text-[var(--primary)] shrink-0" />
         {!compact && <span>Pasang App</span>}
       </button>
 
@@ -42,7 +42,7 @@ export const PWAInstallTrigger: React.FC<{ compact?: boolean }> = ({ compact = f
             <div className="w-10 h-1 rounded-full bg-[#3F3F46] mx-auto sm:hidden" />
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-[#E11D48]/15 text-[#E11D48] flex items-center justify-center">
+                <div className="w-9 h-9 rounded-xl bg-[var(--primary)]/15 text-[var(--primary)] flex items-center justify-center">
                   <Smartphone className="w-4 h-4" />
                 </div>
                 <h3 className="font-display text-base font-bold text-[#F4F4F5]">Pasang VeloTube</h3>
@@ -72,7 +72,7 @@ export const PWAInstallTrigger: React.FC<{ compact?: boolean }> = ({ compact = f
             <button
               type="button"
               onClick={() => setShowGuide(false)}
-              className="w-full h-10 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] text-white text-xs font-semibold transition-colors"
+              className="w-full h-10 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-semibold transition-colors"
             >
               Mengerti
             </button>
